@@ -17,12 +17,27 @@ from ..services.data_source_service import (
 )
 from ..engines.orchestration import OrchestrationEngine
 
-import uuid, shutil
+import uuid
+import shutil
 from pathlib import Path
 from ..core.config import settings
 
 router = APIRouter(prefix="/api/v1/data-sources", tags=["数据源"])
 logger = logging.getLogger(__name__)
+
+
+def _upload_dir() -> Path:
+    """优先使用配置的上传目录；若不可写（如本地无 /app）则回退到 cwd/uploads，便于本地开发。"""
+    p = Path(settings.upload_dir)
+    try:
+        p.mkdir(parents=True, exist_ok=True)
+        (p / ".w").write_text("")
+        (p / ".w").unlink()
+        return p
+    except (OSError, PermissionError):
+        fallback = Path.cwd() / "uploads"
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
 
 
 # ── 创建数据源 ──────────────────────────────
@@ -39,16 +54,12 @@ async def upload_file(
     name: str = Form(default=""),
     db: AsyncSession = Depends(get_db),
 ):
-    # 保存上传文件
-    upload_dir = Path(settings.upload_dir)
-    upload_dir.mkdir(parents=True, exist_ok=True)
+    upload_dir = _upload_dir()
     file_id = str(uuid.uuid4())
     suffix = Path(file.filename or "file").suffix
     file_path = upload_dir / f"{file_id}{suffix}"
-
     with open(file_path, "wb") as f:
         shutil.copyfileobj(file.file, f)
-
     payload = DataSourceCreate(
         name=name or file.filename or "upload",
         type="file",
@@ -56,8 +67,6 @@ async def upload_file(
     )
     ds = await create_data_source(db, payload)
     return _ds_to_response(ds)
-
-
 
 
 # ── 批量上传文件 ──────────────────────
@@ -68,12 +77,10 @@ async def upload_files_batch(
 ):
     """一次上传多个文件，每个文件创建一个数据源。"""
     results = []
-    upload_dir = Path(settings.upload_dir)
-    upload_dir.mkdir(parents=True, exist_ok=True)
-
+    upload_dir = _upload_dir()
     for file in files:
         file_id = str(uuid.uuid4())
-        suffix  = Path(file.filename or "file").suffix
+        suffix = Path(file.filename or "file").suffix
         file_path = upload_dir / f"{file_id}{suffix}"
         with open(file_path, "wb") as f:
             shutil.copyfileobj(file.file, f)

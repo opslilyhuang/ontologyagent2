@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from .core.config import settings
 from .core.database import init_db
 from .core.neo4j_client import close_neo4j_driver
-from .api import data_sources, ontologies, qa, import_logs
+from .api import data_sources, ontologies, qa, import_logs, auto_modeling, mcp
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 
@@ -45,9 +45,11 @@ app.add_middleware(
 
 # 路由
 app.include_router(data_sources.router)
+app.include_router(auto_modeling.router)
 app.include_router(ontologies.router)
 app.include_router(qa.router)
 app.include_router(import_logs.router)
+app.include_router(mcp.router)
 
 
 # 健康检查

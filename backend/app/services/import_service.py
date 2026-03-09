@@ -90,6 +90,8 @@ class OntologyImportService:
 
                 # 4. 应用数据清洗
                 cleaned_df, failed_records = self.cleaning_engine.clean(df, cleaning_config)
+                for r in failed_records:
+                    r["failure_type"] = "cleaning"
 
                 # 5. 写入 Neo4j/Milvus
                 success_count = 0
@@ -104,8 +106,12 @@ class OntologyImportService:
                     additional_failures.append({
                         "row_index": -1,
                         "data": {},
-                        "error": f"Graph DB write error: {str(e)}"
+                        "error": f"Graph DB write error: {str(e)}",
+                        "failure_type": "import",
                     })
+
+                for r in additional_failures:
+                    r["failure_type"] = "import"
 
                 # 6. 合并失败记录
                 all_failed = failed_records + additional_failures
@@ -240,7 +246,8 @@ class OntologyImportService:
                         failures.append({
                             "row_index": int(idx),
                             "data": row.to_dict(),
-                            "error": str(e)
+                            "error": str(e),
+                            "failure_type": "import",
                         })
 
         except Exception as e:
@@ -312,6 +319,8 @@ class OntologyImportService:
 
         # Apply cleaning
         cleaned_df, failed_records = self.cleaning_engine.clean(df, cleaning_config)
+        for r in failed_records:
+            r["failure_type"] = "cleaning"
 
         # Load ontology
         result = await db.execute(select(Ontology).where(Ontology.id == log.ontology_id))
@@ -328,6 +337,9 @@ class OntologyImportService:
             )
         except Exception as e:
             logger.error(f"Retry write error: {e}", exc_info=True)
+
+        for r in additional_failures:
+            r["failure_type"] = "import"
 
         # Update log statistics
         new_success = log.success_count + success_count
@@ -357,17 +369,24 @@ class OntologyImportService:
         db: AsyncSession,
         log_id: str,
         page: int,
-        page_size: int
+        page_size: int,
+        failure_type: str | None = None,
     ) -> Dict[str, Any]:
-        """分页获取失败记录"""
+        """分页获取失败记录，可按 failure_type 筛选：cleaning | import"""
         result = await db.execute(select(ImportLog).where(ImportLog.id == log_id))
         log = result.scalar_one_or_none()
         if not log:
             raise ValueError(f"Import log {log_id} not found")
 
         failed_records = log.failed_records or []
-        total = len(failed_records)
 
+        if failure_type in ("cleaning", "import"):
+            failed_records = [
+                r for r in failed_records
+                if r.get("failure_type") == failure_type
+            ]
+
+        total = len(failed_records)
         start = (page - 1) * page_size
         end = start + page_size
         page_records = failed_records[start:end]

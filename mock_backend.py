@@ -3,12 +3,14 @@ Mock Backend — 内存存储，模拟完整编排流程
 运行: python3 mock_backend.py  →  http://localhost:8000
 """
 import uuid, time, asyncio, shutil, json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional, List, Dict
 
-from fastapi import FastAPI, UploadFile, File, Form
+from fastapi import FastAPI, UploadFile, File, Form, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 import pandas as pd
 
@@ -33,6 +35,87 @@ def _now() -> str:
 
 def _uid() -> str:
     return str(uuid.uuid4())
+
+# 中文到英文字段名映射表（反向映射）
+_ZH_TO_EN_FIELD_MAP: dict[str, str] = {
+    "员工编号": "employee_id",
+    "姓名": "name",
+    "工作邮箱": "email",
+    "邮箱": "email",
+    "月薪": "salary",
+    "入职日期": "hire_date",
+    "状态": "status",
+    "部门编号": "department_id",
+    "直属上级": "manager_id",
+    "部门名称": "department_name",
+    "年度预算": "budget",
+    "预算": "budget",
+    "办公地点": "location",
+    "订单编号": "order_id",
+    "客户名称": "customer_name",
+    "产品名称": "product",
+    "产品": "product",
+    "订单金额": "amount",
+    "金额": "amount",
+    "创建日期": "order_date",
+    "日期": "date",
+    "备注": "notes",
+    "客户编号": "customer_id",
+    "订单总数": "total_orders",
+    "手机号码": "phone",
+    "手机": "phone",
+    "住宅地址": "address",
+    "地址": "address",
+    "创建时间": "created_at",
+    "更新时间": "updated_at",
+    "税务编号": "tax_id",
+    "编号": "id",
+    "ID": "id",
+    "标识": "id",
+    "描述": "description",
+    "职位": "position",
+    "角色": "role",
+    "性别": "gender",
+    "年龄": "age",
+    "电话": "phone",
+    "联系人": "contact",
+    "公司": "company",
+    "标题": "title",
+    "内容": "content",
+    "类型": "type",
+    "分类": "category",
+    "标签": "tags",
+    "优先级": "priority",
+    "进度": "progress",
+    "开始时间": "start_time",
+    "结束时间": "end_time",
+    "负责人": "owner",
+    "创建人": "creator",
+    "修改人": "modifier",
+}
+
+def _contains_chinese(text: str) -> bool:
+    """检测字符串是否包含中文字符"""
+    return bool(re.search(r'[\u4e00-\u9fff]', text))
+
+def _translate_field_name(col_name: str) -> tuple[str, str]:
+    """
+    翻译字段名
+    返回: (name_英文, label_中文)
+    如果是中文，返回 (翻译后的英文, 原始中文)
+    如果是英文，返回 (原始英文, 翻译后的中文)
+    """
+    if _contains_chinese(col_name):
+        # 中文名：查找映射表转换为英文
+        en_name = _ZH_TO_EN_FIELD_MAP.get(col_name)
+        if not en_name:
+            # 如果映射表没有，使用拼音（简单处理：移除特殊字符后小写）
+            en_name = ''.join(c if c.isalnum() else '_' for c in col_name).lower()
+        return (en_name, col_name)
+    else:
+        # 英文名：查找映射表转换为中文
+        zh_label = _FIELD_LABEL_MAP.get(col_name, (col_name, f"{col_name}字段"))[0]
+        return (col_name, zh_label)
 
 # ─── 动态本体生成函数 ─────────────────────────────
 def _infer_type(series: pd.Series) -> str:
@@ -123,32 +206,60 @@ def _analyze_file_and_generate_ontology(file_path: str, data_source_name: str) -
         # 2. 生成类名（从文件名推断）
         class_name = file_path_obj.stem  # 去掉扩展名
         # 移除特殊字符，转换为有效的类名
-        class_name = ''.join(c if c.isalnum() or c in ['_', ' '] else '' for c in class_name)
-        # 转换为PascalCase
-        class_name = ''.join(word.capitalize() for word in class_name.replace('_', ' ').split())
+        class_name_clean = ''.join(c if c.isalnum() or c in ['_', ' '] else '' for c in class_name)
+
+        # 翻译类名：如果是中文，转换为英文
+        if _contains_chinese(class_name_clean):
+            # 尝试从映射表查找
+            class_name_en = _ZH_TO_EN_FIELD_MAP.get(class_name_clean)
+            if not class_name_en:
+                # 简单的拼音转换（小写，用下划线分隔）
+                class_name_en = ''.join(c if c.isalnum() else '_' for c in class_name_clean).lower()
+            # PascalCase
+            class_name = ''.join(word.capitalize() for word in class_name_en.split('_'))
+            class_label = class_name_clean  # 中文标签
+        else:
+            # 英文名：保持PascalCase
+            class_name = ''.join(word.capitalize() for word in class_name_clean.replace('_', ' ').split())
+            # 查找中文标签
+            class_label = _FIELD_LABEL_MAP.get(class_name.lower(), (class_name, class_name))[0]
+
         if not class_name:
             class_name = "DataEntity"
+            class_label = "数据实体"
 
         # 3. 分析每一列，生成properties
         properties = []
         for i, col in enumerate(df.columns):
+            col_str = str(col)
             col_type = _infer_type(df[col])
+
+            # 翻译字段名：根据中英文自动转换
+            name_en, label_zh = _translate_field_name(col_str)
+
+            # 生成描述
+            if _contains_chinese(col_str):
+                description = f"{col_str}字段的数据"
+            else:
+                description = f"{label_zh}字段的数据"
+
             prop = {
-                "name": str(col),
-                "label": str(col),
+                "name": name_en,           # 英文作为技术名
+                "label": label_zh,         # 中文作为显示标签
                 "type": col_type,
                 "confidence": 0.90,
                 "storage_type": _get_storage_type(col_type),
                 "is_primary_key": (i == 0),
-                "description": f"{col}字段的数据",
-                "source": f"{data_source_name} → {col}"
+                "description": description,
+                "source": f"{data_source_name} → {col_str}",
+                "display_name": label_zh   # 默认显示名称为中文
             }
             properties.append(prop)
 
         # 4. 生成本体类
         ontology_class = {
-            "name": class_name,
-            "label": class_name,
+            "name": class_name,          # 英文类名
+            "label": class_label,        # 中文标签
             "description": f"从数据源 {data_source_name} 自动生成的本体类，包含 {len(properties)} 个属性",
             "properties": properties,
             "parent": None
@@ -177,10 +288,10 @@ def _analyze_file_and_generate_ontology(file_path: str, data_source_name: str) -
 def _infer_relations(ontologies: list[dict]) -> list[dict]:
     """
     推断本体之间的关系
-    基于字段名匹配策略：
+    基于多种匹配策略：
     1. 查找以ID/_id结尾的字段
-    2. 尝试匹配其他本体的类名
-    3. 生成关系
+    2. 查找字段名与其他类名相似的情况
+    3. 基于语义相似性匹配
     """
     relations = []
 
@@ -190,6 +301,7 @@ def _infer_relations(ontologies: list[dict]) -> list[dict]:
         if ont.get('classes'):
             for cls in ont['classes']:
                 class_name = cls['name']
+                class_label = cls.get('label', class_name)
                 # 找主键字段
                 pk_field = None
                 for prop in cls.get('properties', []):
@@ -199,6 +311,7 @@ def _infer_relations(ontologies: list[dict]) -> list[dict]:
                 if pk_field:
                     class_pk_map[class_name.lower()] = {
                         'class_name': class_name,
+                        'class_label': class_label,
                         'pk_field': pk_field
                     }
 
@@ -209,23 +322,32 @@ def _infer_relations(ontologies: list[dict]) -> list[dict]:
 
         for cls in ont['classes']:
             source_class = cls['name']
+            source_class_lower = source_class.lower()
 
             for prop in cls.get('properties', []):
                 field_name = prop['name']
                 field_lower = field_name.lower()
+                field_label = prop.get('label', field_name)
 
                 # 跳过主键
                 if prop.get('is_primary_key'):
                     continue
 
-                # 查找以ID/_id/Id结尾的字段
-                if field_lower.endswith('id') or field_lower.endswith('_id'):
-                    # 提取前缀（去掉ID/_id/Id）
+                # 策略1: 查找以ID/_id/Id/编号/ID结尾的字段
+                is_foreign_key = (
+                    field_lower.endswith('id') or
+                    field_lower.endswith('_id') or
+                    field_label.endswith('编号') or
+                    field_label.endswith('ID')
+                )
+
+                if is_foreign_key:
+                    # 提取前缀（去掉ID/_id/Id/编号）
                     prefix = field_lower
-                    if prefix.endswith('_id'):
-                        prefix = prefix[:-3]
-                    elif prefix.endswith('id'):
-                        prefix = prefix[:-2]
+                    if field_lower.endswith('_id'):
+                        prefix = field_lower[:-3]
+                    elif field_lower.endswith('id'):
+                        prefix = field_lower[:-2]
 
                     # 尝试匹配其他本体
                     for target_class_lower, target_info in class_pk_map.items():
@@ -234,7 +356,7 @@ def _infer_relations(ontologies: list[dict]) -> list[dict]:
                             target_class = target_info['class_name']
                             target_pk = target_info['pk_field']
 
-                            # 避免自引用（可选，如果需要支持自引用则移除此检查）
+                            # 避免自引用
                             if source_class == target_class:
                                 continue
 
@@ -242,13 +364,64 @@ def _infer_relations(ontologies: list[dict]) -> list[dict]:
                             relation = {
                                 "source_class": source_class,
                                 "target_class": target_class,
-                                "relation_name": "references",
+                                "relation_name": f"{source_class}_关联_{target_class}",
                                 "relation_type": "many_to_one",
-                                "confidence": 0.85,
+                                "confidence": 0.90,
                                 "cardinality": "n:1",
                                 "source_field": field_name,
                                 "target_field": target_pk,
                                 "inferred_from": "naming",
+                                "metadata": {}
+                            }
+                            relations.append(relation)
+                            break  # 找到一个匹配就跳出
+
+                # 策略2: 查找字段名直接匹配其他类名（语义关联）
+                for target_class_lower, target_info in class_pk_map.items():
+                    target_class = target_info['class_name']
+                    target_class_label = target_info['class_label']
+
+                    # 跳过自引用
+                    if source_class == target_class:
+                        continue
+
+                    # 检查字段名是否匹配目标类名或标签
+                    # 例如: department 字段对应 Department 类
+                    name_match = (
+                        field_lower == target_class_lower or
+                        field_lower in target_class_lower or
+                        target_class_lower in field_lower
+                    )
+
+                    label_match = False
+                    if field_label and target_class_label:
+                        label_match = (
+                            field_label == target_class_label or
+                            field_label in target_class_label or
+                            target_class_label in field_label
+                        )
+
+                    if name_match or label_match:
+                        # 检查是否已经存在相同的关系
+                        existing = False
+                        for rel in relations:
+                            if (rel['source_class'] == source_class and
+                                rel['target_class'] == target_class and
+                                rel['source_field'] == field_name):
+                                existing = True
+                                break
+
+                        if not existing:
+                            relation = {
+                                "source_class": source_class,
+                                "target_class": target_class,
+                                "relation_name": f"{source_class}_关联_{target_class}",
+                                "relation_type": "many_to_one",
+                                "confidence": 0.75,
+                                "cardinality": "n:1",
+                                "source_field": field_name,
+                                "target_field": target_info['pk_field'],
+                                "inferred_from": "semantic",
                                 "metadata": {}
                             }
                             relations.append(relation)
@@ -1152,7 +1325,7 @@ async def import_ontology(ontology_id: str, payload: _ImportRequest):
     log_id = _uid()
     ontology = _ontologies[ontology_id]
 
-    # 创建导入日志
+    # 创建导入日志（failure_summary 在 _simulate_import 完成后写入）
     _import_logs[log_id] = {
         "id": log_id,
         "ontology_id": ontology_id,
@@ -1161,6 +1334,7 @@ async def import_ontology(ontology_id: str, payload: _ImportRequest):
         "total_records": 0,
         "success_count": 0,
         "failure_count": 0,
+        "failure_summary": {},
         "cleaning_config": payload.cleaning_config,
         "failed_records": [],
         "error_summary": "",
@@ -1192,23 +1366,33 @@ async def _simulate_import(log_id: str, ontology_id: str):
     entities = ontology.get("_entities", [])
     total = len(entities)
 
-    # 模拟90%成功，10%失败
+    # 模拟90%成功，10%失败，失败中部分为清洗过滤、部分为导入失败
     import random
     success = int(total * 0.9)
     failed = total - success
 
     failed_records = []
     for i in range(failed):
+        # 约一半为数据清洗过滤，一半为导入失败，便于测试按失败类型筛选
+        failure_type = "cleaning" if i % 2 == 0 else "import"
         failed_records.append({
             "row_index": random.randint(0, total - 1),
-            "data": {"mock": "data"},
-            "error": "Mock import error"
+            "data": {"mock": "data", "row": i + 1},
+            "error": "Mock 数据清洗过滤" if failure_type == "cleaning" else "Mock 导入写入失败",
+            "failure_type": failure_type,
         })
+
+    # 按失败类型统计，供列表和详情按失败分类展示
+    failure_summary = {}
+    for r in failed_records:
+        t = r.get("failure_type") or "unknown"
+        failure_summary[t] = failure_summary.get(t, 0) + 1
 
     log["total_records"] = total
     log["success_count"] = success
     log["failure_count"] = failed
     log["failed_records"] = failed_records
+    log["failure_summary"] = failure_summary
     log["status"] = "completed" if failed == 0 else "partial"
     log["error_summary"] = f"Mock import error: {failed} records" if failed > 0 else ""
     log["completed_at"] = _now()
@@ -1232,13 +1416,15 @@ async def get_import_log(log_id: str):
 
 
 @app.get("/api/v1/import-logs/{log_id}/failed-records")
-async def get_failed_records(log_id: str, page: int = 1, page_size: int = 20):
-    """分页获取失败记录"""
+async def get_failed_records(log_id: str, page: int = 1, page_size: int = 20, failure_type: str = None):
+    """分页获取失败记录，failure_type 可选：cleaning（数据清洗过滤）、import（导入失败）"""
     log = _import_logs.get(log_id)
     if not log:
         return {"error": "Import log not found"}, 404
 
     failed_records = log.get("failed_records", [])
+    if failure_type in ("cleaning", "import"):
+        failed_records = [r for r in failed_records if r.get("failure_type") == failure_type]
     total = len(failed_records)
     start = (page - 1) * page_size
     end = start + page_size
@@ -1278,6 +1464,34 @@ async def delete_import_log(log_id: str):
 
     del _import_logs[log_id]
     return {"ok": True, "message": f"Import log {log_id} deleted"}
+
+
+# ── MCP 配置（与真实后端一致，供开发者页展示） ──
+@app.get("/api/v1/mcp/config")
+async def get_mcp_config(request: Request):
+    base = str(request.base_url).rstrip("/")
+    sse_url = f"{base}/api/v1/mcp/sse"
+    return {
+        "sse_url": sse_url,
+        "cursor_config": {
+            "mcpServers": {
+                "ontology-agent": {"url": sse_url, "transport": "streamable-http"},
+            },
+        },
+        "description": "Ontology Agent MCP: 列出本体、查询实体、语义检索、智能问答。",
+    }
+
+
+@app.get("/api/v1/mcp/sse")
+@app.post("/api/v1/mcp/sse")
+async def mcp_sse_placeholder():
+    return JSONResponse(
+        status_code=501,
+        content={
+            "error": "not_implemented",
+            "message": "MCP server not implemented in mock. Use REST API.",
+        },
+    )
 
 
 # ═══════════════════════════════════════════════════

@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
-import { Loader2, Check, RotateCcw, ArrowLeft, Plus, X, Trash2, Edit2, Settings } from 'lucide-react'
+import { Loader2, Check, RotateCcw, ArrowLeft, Plus, X, Trash2, Edit2, Settings, Info, Sparkles } from 'lucide-react'
 import { dataSources, ontologyApi } from '@/services/api'
 import type { AnalysisBatch, Ontology, OntologyProperty, SourceField, OntologyRelation, DataCleaningConfig } from '@/types'
 import { useT } from '@/i18n'
@@ -12,6 +12,62 @@ const STAGE_DESC_KEYS  = ['review.stage.desc.understand', 'review.stage.desc.ent
 const STAGE_LABELS_ZH  = ['数据理解', '实体识别', '关系发现', '本体生成']
 const PROP_TYPES       = ['varchar','string','integer','int32','float','float64','boolean','date','datetime','email','url','uuid','text','json','enum','ip']
 const CARD_KEYS: Record<string, string> = { 'n:1': 'review.card.n1', '1:n': 'review.card.1n', '1:1': 'review.card.11', 'n:m': 'review.card.nm' }
+
+// 关系校验函数
+const validateRelation = (
+  relation: Partial<OntologyRelation>,
+  existingRelations: OntologyRelation[],
+  editingRelationIndex?: number
+): { valid: boolean; errors: string[] } => {
+  const errors: string[] = []
+
+  // 1. 字段非空检查
+  if (!relation.source_class) {
+    errors.push('源类不能为空')
+  }
+  if (!relation.target_class) {
+    errors.push('目标类不能为空')
+  }
+  if (!relation.relation_name) {
+    errors.push('关系名不能为空')
+  }
+
+  // 2. 源目标不同检查
+  if (relation.source_class === relation.target_class &&
+      relation.source_field === relation.target_field) {
+    errors.push('源和目标不能相同')
+  }
+
+  // 3. 关系名唯一性检查
+  const existingRelation = existingRelations.find((r, idx) =>
+    r.source_class === relation.source_class &&
+    r.target_class === relation.target_class &&
+    r.relation_name === relation.relation_name &&
+    idx !== editingRelationIndex
+  )
+  if (existingRelation) {
+    errors.push('关系名称已存在')
+  }
+
+  return {
+    valid: errors.length === 0,
+    errors
+  }
+}
+
+// 置信度颜色计算
+const getConfidenceColor = (confidence: number): string => {
+  if (confidence >= 0.8) return 'text-emerald-600'
+  if (confidence >= 0.6) return 'text-amber-600'
+  return 'text-red-600'
+}
+
+// 置信度等级
+const getConfidenceLevel = (confidence: number): string => {
+  if (confidence >= 0.8) return 'automodeling.confidence.high'
+  if (confidence >= 0.6) return 'automodeling.confidence.medium'
+  return 'automodeling.confidence.low'
+}
 
 export function AnalysisReviewPage() {
   const { t }      = useT()
@@ -35,6 +91,8 @@ export function AnalysisReviewPage() {
   const [importLoading,    setImportLoading]    = useState(false)
   const [addingRelation,   setAddingRelation]   = useState<string | null>(null) // ontology ID
   const [editingRelation,  setEditingRelation]  = useState<{ ontId: string; relIdx: number } | null>(null)
+  const [fillingDescriptions, setFillingDescriptions] = useState(false)
+  const [editingClassName, setEditingClassName] = useState<{ ontId: string; clsName: string; name: string; label: string } | null>(null)
   const [newRelation,      setNewRelation]      = useState<Partial<OntologyRelation>>({
     source_class: '',
     target_class: '',
@@ -116,7 +174,64 @@ export function AnalysisReviewPage() {
     mutateProps(ontId, clsName, props => props.map((p, i) => i === pIdx ? { ...p, display_name: val } : p))
   }
   const togglePrimaryKey = (ontId: string, clsName: string, pIdx: number) => {
-    mutateProps(ontId, clsName, props => props.map((p, i) => i === pIdx ? { ...p, is_primary_key: !p.is_primary_key } : p))
+    setEdited(prev => {
+      const ont = prev[ontId]; if (!ont) return prev
+      const cls = ont.classes.find(c => c.name === clsName)
+      if (!cls) return prev
+
+      // 检查当前属性是否已经是主键
+      const currentProp = cls.properties[pIdx]
+      if (currentProp.is_primary_key) {
+        // 如果已经是主键，则取消（不允许没有主键，所以这里不处理）
+        return prev
+      }
+
+      // 设置新的主键，并清除其他属性的主键状态
+      return {
+        ...prev,
+        [ontId]: {
+          ...ont,
+          classes: ont.classes.map(c =>
+            c.name === clsName
+              ? {
+                  ...c,
+                  properties: c.properties.map((p, i) => ({
+                    ...p,
+                    is_primary_key: i === pIdx  // 只有选中的是主键
+                  }))
+                }
+              : c
+          )
+        }
+      }
+    })
+  }
+
+  const toggleDisplayProperty = (ontId: string, clsName: string, pIdx: number) => {
+    setEdited(prev => {
+      const ont = prev[ontId]; if (!ont) return prev
+      const cls = ont.classes.find(c => c.name === clsName)
+      if (!cls) return prev
+
+      // 设置新的展示属性，并清除其他属性的展示属性状态
+      return {
+        ...prev,
+        [ontId]: {
+          ...ont,
+          classes: ont.classes.map(c =>
+            c.name === clsName
+              ? {
+                  ...c,
+                  properties: c.properties.map((p, i) => ({
+                    ...p,
+                    is_display_property: i === pIdx  // 只有选中的是展示属性
+                  }))
+                }
+              : c
+          )
+        }
+      }
+    })
   }
   const deleteProp = (ontId: string, clsName: string, pIdx: number) => {
     mutateProps(ontId, clsName, props => props.filter((_, i) => i !== pIdx))
@@ -212,10 +327,17 @@ export function AnalysisReviewPage() {
   }
 
   const addRelation = (ontId: string) => {
-    if (!newRelation.source_class || !newRelation.target_class) {
-      alert('请填写源类和目标类')
+    const ont = edited[ontId]
+    if (!ont || ont.classes.length === 0) return
+
+    // 校验关系
+    const validation = validateRelation(newRelation, ont.relations)
+
+    if (!validation.valid) {
+      alert('关系校验失败：\n' + validation.errors.join('\n'))
       return
     }
+
     setEdited(prev => {
       const ont = prev[ontId]
       if (!ont) return prev
@@ -285,6 +407,162 @@ export function AnalysisReviewPage() {
     const cls  = ont.classes.find(c => c.name === clsName)
     const have = new Set(cls?.properties.map(p => p.name) || [])
     return (sourceFields[dsId] || []).filter(f => !have.has(f.name))
+  }
+
+  // ── fill property descriptions using LLM ──
+  const handleFillDescriptions = async () => {
+    setFillingDescriptions(true)
+    try {
+      // 对每个本体、每个类、每个属性调用生成描述API
+      for (const ont of ontologies) {
+        const e = edited[ont.id]
+        if (!e) continue
+
+        for (const cls of e.classes) {
+          for (let i = 0; i < cls.properties.length; i++) {
+            const prop = cls.properties[i]
+            // 如果已有描述且不为空，跳过
+            if (prop.description && prop.description.trim() && prop.description !== `${prop.name}字段的数据`) {
+              continue
+            }
+
+            const lKey = `${ont.id}:${cls.name}:${i}`
+            setGeneratingLabel(prev => new Set([...prev, lKey]))
+
+            try {
+              const res = await ontologyApi.generateLabel(ont.id, prop.name, ont.data_source_id)
+              mutateProps(ont.id, cls.name, props =>
+                props.map((p, idx) =>
+                  idx === i
+                    ? { ...p, description: res.description || `${p.label}字段的数据` }
+                    : p
+                )
+              )
+            } catch (err) {
+              console.error('Failed to generate description:', err)
+            }
+
+            setGeneratingLabel(prev => {
+              const n = new Set(prev)
+              n.delete(lKey)
+              return n
+            })
+          }
+        }
+      }
+    } catch (err) {
+      alert('填充属性描述失败: ' + (err as Error).message)
+    } finally {
+      setFillingDescriptions(false)
+    }
+  }
+
+  // ── 重新生成单个属性描述 ──
+  const handleRegenerateSingleDescription = async (ontId: string, clsName: string, pIdx: number) => {
+    const ont = edited[ontId]
+    if (!ont) return
+
+    const cls = ont.classes.find(c => c.name === clsName)
+    if (!cls) return
+
+    const prop = cls.properties[pIdx]
+    const lKey = `${ontId}:${clsName}:${pIdx}`
+
+    setGeneratingLabel(prev => new Set([...prev, lKey]))
+
+    try {
+      const res = await ontologyApi.generateLabel(ontId, prop.name, ont.data_source_id)
+      mutateProps(ontId, clsName, props =>
+        props.map((p, idx) =>
+          idx === pIdx
+            ? {
+                ...p,
+                description: res.description || `${p.label}字段的数据`,
+                label: p.label || res.label
+              }
+            : p
+        )
+      )
+    } catch (err) {
+      console.error('Failed to regenerate description:', err)
+    }
+
+    setGeneratingLabel(prev => {
+      const n = new Set(prev)
+      n.delete(lKey)
+      return n
+    })
+  }
+
+  // ── 批量重新生成本体所有属性描述 ──
+  const handleRegenerateAllDescriptions = async (ontId: string, clsName: string) => {
+    const ont = edited[ontId]
+    if (!ont) return
+
+    const cls = ont.classes.find(c => c.name === clsName)
+    if (!cls) return
+
+    setFillingDescriptions(true)
+
+    try {
+      for (let i = 0; i < cls.properties.length; i++) {
+        const prop = cls.properties[i]
+        const lKey = `${ontId}:${clsName}:${i}`
+
+        setGeneratingLabel(prev => new Set([...prev, lKey]))
+
+        try {
+          const res = await ontologyApi.generateLabel(ontId, prop.name, ont.data_source_id)
+          mutateProps(ontId, clsName, props =>
+            props.map((p, idx) =>
+              idx === i
+                ? {
+                    ...p,
+                    description: res.description || `${p.label}字段的数据`,
+                    label: p.label || res.label
+                  }
+                : p
+            )
+          )
+        } catch (err) {
+          console.error('Failed to regenerate description:', err)
+        }
+
+        setGeneratingLabel(prev => {
+          const n = new Set(prev)
+          n.delete(lKey)
+          return n
+        })
+      }
+    } catch (err) {
+      alert('批量生成属性描述失败: ' + (err as Error).message)
+    } finally {
+      setFillingDescriptions(false)
+    }
+  }
+
+  // ── 保存类名称修改 ──
+  const saveClassNameEdit = () => {
+    if (!editingClassName) return
+
+    setEdited(prev => {
+      const ont = prev[editingClassName.ontId]
+      if (!ont) return prev
+
+      return {
+        ...prev,
+        [editingClassName.ontId]: {
+          ...ont,
+          classes: ont.classes.map(c =>
+            c.name === editingClassName.clsName
+              ? { ...c, name: editingClassName.name, label: editingClassName.label }
+              : c
+          )
+        }
+      }
+    })
+
+    setEditingClassName(null)
   }
 
   // ────────────────────────────────
@@ -444,23 +722,33 @@ export function AnalysisReviewPage() {
                           </div>
                           <div>
                             <label className="block text-xs text-slate-600 mb-1">源字段</label>
-                            <input
-                              type="text"
+                            <select
                               value={newRelation.source_field}
                               onChange={e => setNewRelation(prev => ({ ...prev, source_field: e.target.value }))}
-                              placeholder="例如: 司机ID"
                               className="w-full border border-indigo-200 rounded-lg px-2 py-1.5 text-xs"
-                            />
+                            >
+                              <option value="">请选择字段</option>
+                              {ontologies.flatMap(o =>
+                                o.classes.find(c => c.name === newRelation.source_class)?.properties.map(p => (
+                                  <option key={o.id + p.name} value={p.name}>{p.name} ({p.label || p.name})</option>
+                                )) || []
+                              )}
+                            </select>
                           </div>
                           <div>
                             <label className="block text-xs text-slate-600 mb-1">目标字段</label>
-                            <input
-                              type="text"
+                            <select
                               value={newRelation.target_field}
                               onChange={e => setNewRelation(prev => ({ ...prev, target_field: e.target.value }))}
-                              placeholder="例如: 司机ID"
                               className="w-full border border-indigo-200 rounded-lg px-2 py-1.5 text-xs"
-                            />
+                            >
+                              <option value="">请选择字段</option>
+                              {ontologies.flatMap(o =>
+                                o.classes.find(c => c.name === newRelation.target_class)?.properties.map(p => (
+                                  <option key={o.id + p.name} value={p.name}>{p.name} ({p.label || p.name})</option>
+                                )) || []
+                              )}
+                            </select>
                           </div>
                           <div>
                             <label className="block text-xs text-slate-600 mb-1">关系类型</label>
@@ -529,7 +817,16 @@ export function AnalysisReviewPage() {
                                 <td className="px-3 py-2 text-slate-500 font-mono text-[10px]">{r.source_field || '—'}</td>
                                 <td className="px-3 py-2 text-slate-500 font-mono text-[10px]">{r.target_field || '—'}</td>
                                 <td className="px-3 py-2"><span className="bg-slate-50 text-slate-600 px-2 py-0.5 rounded-lg font-medium">{t(CARD_KEYS[r.cardinality] || 'review.card.n1')}</span></td>
-                                <td className="px-3 py-2 text-slate-400">{(r.confidence * 100).toFixed(0)}%</td>
+                                <td className="px-3 py-2">
+                                  <div className="flex items-center gap-2">
+                                    <span className={`text-xs font-semibold ${getConfidenceColor(r.confidence)}`}>
+                                      {(r.confidence * 100).toFixed(0)}%
+                                    </span>
+                                    <span className="text-xs text-slate-400">
+                                      {t(getConfidenceLevel(r.confidence))}
+                                    </span>
+                                  </div>
+                                </td>
                                 <td className="px-3 py-2">
                                   <button
                                     onClick={() => deleteRelation(ont.id, i)}
@@ -570,21 +867,70 @@ export function AnalysisReviewPage() {
                     {e.classes.map((cls, clsIdx) => {
                       const isAddingThis = addingProp?.ontId === ont.id && addingProp.clsName === cls.name
                       const avail        = isAddingThis ? getAvailableFields(ont.id, cls.name) : []
+                      const isEditingClassName = editingClassName?.ontId === ont.id && editingClassName?.clsName === cls.name
 
                       return (
                         <div key={clsIdx} className="border border-slate-100 rounded-xl overflow-hidden">
 
                           {/* class header */}
                           <div className="flex items-center justify-between px-4 py-2.5 bg-slate-50">
-                            <div className="flex items-center gap-2.5">
-                              <span className="text-sm font-semibold text-slate-800">{cls.name}</span>
-                              {cls.label && cls.label !== cls.name && <span className="text-xs text-slate-400">({cls.label})</span>}
-                              {cls.parent && <span className="text-xs bg-violet-50 text-violet-600 px-2 py-0.5 rounded-full">extends {cls.parent}</span>}
+                            <div className="flex items-center gap-2.5 flex-1">
+                              {isEditingClassName ? (
+                                <div className="flex items-center gap-2 flex-1">
+                                  <div className="flex items-center gap-2">
+                                    <input
+                                      type="text"
+                                      value={editingClassName.name}
+                                      onChange={e => setEditingClassName(prev => prev ? { ...prev, name: e.target.value } : null)}
+                                      placeholder="英文名称"
+                                      className="border border-indigo-200 rounded px-2 py-1 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-200"
+                                    />
+                                    <input
+                                      type="text"
+                                      value={editingClassName.label}
+                                      onChange={e => setEditingClassName(prev => prev ? { ...prev, label: e.target.value } : null)}
+                                      placeholder="中文名称"
+                                      className="border border-indigo-200 rounded px-2 py-1 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-200"
+                                    />
+                                  </div>
+                                  <button
+                                    onClick={saveClassNameEdit}
+                                    className="p-1 text-emerald-500 hover:text-emerald-600 hover:bg-emerald-50 rounded"
+                                  >
+                                    <Check size={14} />
+                                  </button>
+                                  <button
+                                    onClick={() => setEditingClassName(null)}
+                                    className="p-1 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded"
+                                  >
+                                    <X size={14} />
+                                  </button>
+                                </div>
+                              ) : (
+                                <>
+                                  <span className="text-sm font-semibold text-slate-800">{cls.name}</span>
+                                  {cls.label && cls.label !== cls.name && <span className="text-xs text-slate-400">({cls.label})</span>}
+                                  {cls.parent && <span className="text-xs bg-violet-50 text-violet-600 px-2 py-0.5 rounded-full">extends {cls.parent}</span>}
+                                </>
+                              )}
                             </div>
-                            <button onClick={() => { setReanalyzeTarget({ ontId: ont.id, cls: cls.name }); setReanalyzeText('') }}
-                              className="text-xs text-indigo-600 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1 rounded-lg flex items-center gap-1 transition">
-                              <RotateCcw size={11} /> {t('review.reanalyze')}
-                            </button>
+                            <div className="flex items-center gap-2">
+                              {!isEditingClassName && (
+                                <button
+                                  onClick={() => setEditingClassName({ ontId: ont.id, clsName: cls.name, name: cls.name, label: cls.label || cls.name })}
+                                  className="p-1 text-slate-400 hover:text-indigo-500 hover:bg-indigo-50 rounded transition"
+                                  title="编辑类名称"
+                                >
+                                  <Edit2 size={12} />
+                                </button>
+                              )}
+                              <button onClick={() => { setReanalyzeTarget({ ontId: ont.id, cls: cls.name }); setReanalyzeText('') }}
+                                className="text-xs text-indigo-600 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1 rounded-lg flex items-center gap-1 transition disabled:opacity-40"
+                                disabled={true}
+                              >
+                                <RotateCcw size={11} /> {t('review.reanalyze')}
+                              </button>
+                            </div>
                           </div>
 
                           {/* class-level reanalyze panel */}
@@ -609,12 +955,25 @@ export function AnalysisReviewPage() {
                             <table className="w-full text-left text-xs">
                               <thead>
                                 <tr className="text-slate-400 border-b border-slate-100 bg-slate-50/60">
-                                  <th className="px-3 py-2 font-semibold">{t('review.prop.engname')}</th>
-                                  <th className="px-3 py-2 font-semibold">{t('review.prop.label')}</th>
+                                  <th className="px-3 py-2 font-semibold">属性英文名称</th>
+                                  <th className="px-3 py-2 font-semibold">属性中文名称</th>
+                                  <th className="px-3 py-2 font-semibold">
+                                    <div className="flex items-center gap-1">
+                                      属性描述
+                                      <button
+                                        onClick={() => handleRegenerateAllDescriptions(ont.id, cls.name)}
+                                        disabled={fillingDescriptions}
+                                        className="p-0.5 text-violet-500 hover:text-violet-700 hover:bg-violet-50 rounded transition disabled:opacity-40"
+                                        title="批量重新生成所有属性描述"
+                                      >
+                                        <Sparkles size={12} />
+                                      </button>
+                                    </div>
+                                  </th>
                                   <th className="px-3 py-2 font-semibold">{t('review.prop.type')}</th>
                                   <th className="px-3 py-2 font-semibold">{t('review.prop.source')}</th>
                                   <th className="px-3 py-2 font-semibold text-center w-16">{t('review.prop.pk')}</th>
-                                  <th className="px-3 py-2 font-semibold">展示名称</th>
+                                  <th className="px-3 py-2 font-semibold text-center w-16">展示名称</th>
                                   <th className="px-3 py-2 w-10"></th>
                                 </tr>
                               </thead>
@@ -635,16 +994,38 @@ export function AnalysisReviewPage() {
                                           className="w-full min-w-[100px] border border-slate-200 rounded-lg px-2 py-1 text-slate-800 font-mono focus:outline-none focus:ring-2 focus:ring-indigo-200 focus:border-transparent"
                                         />
                                       </td>
-                                      {/* label + description (auto-generated) */}
+                                      {/* editable chinese name (label) */}
                                       <td className="px-3 py-2">
+                                        <input
+                                          type="text"
+                                          value={p.label || ''}
+                                          onChange={e => {
+                                            mutateProps(ont.id, cls.name, props =>
+                                              props.map((prop, idx) =>
+                                                idx === pIdx ? { ...prop, label: e.target.value } : prop
+                                              )
+                                            )
+                                          }}
+                                          className="w-full min-w-[80px] border border-slate-200 rounded-lg px-2 py-1 text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-200 focus:border-transparent"
+                                          placeholder="中文名称"
+                                        />
+                                      </td>
+                                      {/* description with regenerate button */}
+                                      <td className="px-3 py-2 min-w-[200px]">
                                         {isGenerating ? (
                                           <span className="text-slate-400 flex items-center gap-1 text-xs">
-                                            <Loader2 size={10} className="animate-spin" /> {t('review.prop.generating')}
+                                            <Loader2 size={10} className="animate-spin" /> 生成中...
                                           </span>
                                         ) : (
-                                          <div>
-                                            <p className="text-slate-700 font-medium">{p.label || '—'}</p>
-                                            {p.description && <p className="text-slate-400 mt-0.5 leading-tight">{p.description}</p>}
+                                          <div className="flex items-center gap-1">
+                                            <p className="text-slate-600 text-[10px] leading-tight flex-1">{p.description || '—'}</p>
+                                            <button
+                                              onClick={() => handleRegenerateSingleDescription(ont.id, cls.name, pIdx)}
+                                              className="flex-shrink-0 p-1 text-violet-400 hover:text-violet-600 hover:bg-violet-50 rounded transition"
+                                              title="重新生成描述"
+                                            >
+                                              <Sparkles size={12} />
+                                            </button>
                                           </div>
                                         )}
                                       </td>
@@ -660,24 +1041,26 @@ export function AnalysisReviewPage() {
                                       <td className="px-3 py-2">
                                         <span className="text-slate-500 font-mono text-[11px]">{p.source || '—'}</span>
                                       </td>
-                                      {/* primary key checkbox */}
+                                      {/* primary key radio button */}
                                       <td className="px-3 py-2 text-center">
                                         <input
-                                          type="checkbox"
+                                          type="radio"
+                                          name={`pk-${ont.id}-${cls.name}`}
                                           checked={p.is_primary_key || false}
                                           onChange={() => togglePrimaryKey(ont.id, cls.name, pIdx)}
-                                          className="w-4 h-4 text-amber-600 bg-gray-100 border-gray-300 rounded focus:ring-amber-500 focus:ring-2 cursor-pointer"
+                                          className="w-4 h-4 text-amber-600 bg-gray-100 border-gray-300 focus:ring-amber-500 focus:ring-2 cursor-pointer"
                                           title="设置为主键"
                                         />
                                       </td>
-                                      {/* display name */}
-                                      <td className="px-3 py-2">
+                                      {/* display name radio button */}
+                                      <td className="px-3 py-2 text-center">
                                         <input
-                                          type="text"
-                                          value={p.display_name || ''}
-                                          onChange={e => editPropDisplayName(ont.id, cls.name, pIdx, e.target.value)}
-                                          placeholder="展示名称"
-                                          className="w-full min-w-[100px] border border-slate-200 rounded-lg px-2 py-1 text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-200 focus:border-transparent"
+                                          type="radio"
+                                          name={`display-${ont.id}-${cls.name}`}
+                                          checked={p.is_display_property || false}
+                                          onChange={() => toggleDisplayProperty(ont.id, cls.name, pIdx)}
+                                          className="w-4 h-4 text-indigo-600 bg-gray-100 border-gray-300 focus:ring-indigo-500 focus:ring-2 cursor-pointer"
+                                          title="设置为展示名称"
                                         />
                                       </td>
                                       {/* delete btn */}
@@ -739,20 +1122,6 @@ export function AnalysisReviewPage() {
             取消
           </button>
           <div className="flex items-center gap-3">
-            <button
-              onClick={() => setCleaningDialogVisible(true)}
-              className="flex items-center gap-2 bg-slate-100 text-slate-700 px-6 py-2.5 rounded-xl text-sm font-semibold hover:bg-slate-200 transition"
-            >
-              <Settings size={16} />
-              数据清洗设置
-            </button>
-            <button
-              onClick={handleSave}
-              disabled={saving}
-              className="bg-slate-600 text-white px-6 py-2.5 rounded-xl text-sm font-semibold hover:bg-slate-700 disabled:opacity-40 transition"
-            >
-              {saving ? t('review.saving') : '保存'}
-            </button>
             <button
               onClick={() => setCleaningDialogVisible(true)}
               disabled={importLoading}

@@ -21,6 +21,8 @@ export function ImportLogsPage() {
   const [editedData, setEditedData] = useState<string>('')
   const [selectedRecords, setSelectedRecords] = useState<Set<number>>(new Set())
   const [retrying, setRetrying] = useState(false)
+  /** 失败类型筛选：'' 全部 | cleaning 数据清洗过滤 | import 导入失败 */
+  const [failureTypeFilter, setFailureTypeFilter] = useState<string>('')
 
   useEffect(() => {
     loadLogs()
@@ -40,20 +42,29 @@ export function ImportLogsPage() {
 
   const handleViewDetails = async (log: ImportLog) => {
     setSelectedLog(log)
+    setFailureTypeFilter('')
     if (log.failure_count > 0) {
-      await loadFailedRecords(log.id, 1)
+      await loadFailedRecords(log.id, 1, '')
     }
   }
 
-  const loadFailedRecords = async (logId: string, page: number) => {
+  const loadFailedRecords = async (logId: string, page: number, failureType?: string) => {
     try {
-      const data = await importLogApi.getFailedRecords(logId, page, 20)
+      const data = await importLogApi.getFailedRecords(logId, page, 20, failureType || undefined)
       setFailedRecords(data.records)
       setFailedTotal(data.total)
       setFailedPage(page)
     } catch (err) {
       console.error('Failed to load failed records:', err)
     }
+  }
+
+  const handleFailureTypeFilterChange = (value: string) => {
+    setFailureTypeFilter(value)
+    if (selectedLog && selectedLog.failure_count > 0) {
+      loadFailedRecords(selectedLog.id, 1, value)
+    }
+    setSelectedRecords(new Set())
   }
 
   const handleDeleteLog = async (logId: string) => {
@@ -251,7 +262,7 @@ export function ImportLogsPage() {
                             {new Date(log.created_at).toLocaleString()}
                           </span>
                         </div>
-                        <div className="flex items-center gap-4 mt-2">
+                        <div className="flex items-center gap-4 mt-2 flex-wrap">
                           <span className="text-sm text-slate-600">
                             总数: <span className="font-semibold text-slate-800">{log.total_records}</span>
                           </span>
@@ -261,6 +272,25 @@ export function ImportLogsPage() {
                           {log.failure_count > 0 && (
                             <span className="text-sm text-red-600">
                               失败: <span className="font-semibold">{log.failure_count}</span>
+                              {log.failure_summary && Object.keys(log.failure_summary).length > 0 && (
+                                <span className="text-slate-500 font-normal ml-1">
+                                  （
+                                  {log.failure_summary.cleaning != null && (
+                                    <span className="text-amber-600">清洗 {log.failure_summary.cleaning}</span>
+                                  )}
+                                  {log.failure_summary.cleaning != null && log.failure_summary.import != null && '，'}
+                                  {log.failure_summary.import != null && (
+                                    <span className="text-red-600">导入 {log.failure_summary.import}</span>
+                                  )}
+                                  {log.failure_summary.unknown != null && (
+                                    <span className="text-slate-500">
+                                      {(log.failure_summary.cleaning != null || log.failure_summary.import != null) ? '，' : ''}
+                                      其他 {log.failure_summary.unknown}
+                                    </span>
+                                  )}
+                                  ）
+                                </span>
+                              )}
                             </span>
                           )}
                         </div>
@@ -329,6 +359,26 @@ export function ImportLogsPage() {
                       <p className="text-xl font-bold text-red-700 mt-1">{selectedLog.failure_count}</p>
                     </div>
                   </div>
+                  {/* 失败类型统计 */}
+                  {selectedLog.failure_count > 0 && selectedLog.failure_summary && Object.keys(selectedLog.failure_summary).length > 0 && (
+                    <div className="mt-2 flex flex-wrap gap-3 text-sm">
+                      {selectedLog.failure_summary.cleaning != null && (
+                        <span className="text-amber-700 bg-amber-50 px-2 py-1 rounded">
+                          数据清洗过滤: <strong>{selectedLog.failure_summary.cleaning}</strong> 条
+                        </span>
+                      )}
+                      {selectedLog.failure_summary.import != null && (
+                        <span className="text-red-700 bg-red-50 px-2 py-1 rounded">
+                          导入失败: <strong>{selectedLog.failure_summary.import}</strong> 条
+                        </span>
+                      )}
+                      {selectedLog.failure_summary.unknown != null && (
+                        <span className="text-slate-600 bg-slate-100 px-2 py-1 rounded">
+                          其他: <strong>{selectedLog.failure_summary.unknown}</strong> 条
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* Cleaning Config */}
@@ -352,10 +402,22 @@ export function ImportLogsPage() {
                 {/* Failed Records */}
                 {selectedLog.failure_count > 0 && (
                   <div>
-                    <div className="flex items-center justify-between mb-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                       <h3 className="text-sm font-semibold text-slate-700">
                         失败记录 ({failedTotal} 条)
                       </h3>
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs text-slate-500">筛选:</span>
+                        <select
+                          value={failureTypeFilter}
+                          onChange={(e) => handleFailureTypeFilterChange(e.target.value)}
+                          className="text-sm border border-slate-200 rounded-lg px-3 py-1.5 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-200"
+                        >
+                          <option value="">全部</option>
+                          <option value="cleaning">数据清洗过滤</option>
+                          <option value="import">导入失败</option>
+                        </select>
+                      </div>
                       {selectedRecords.size > 0 && (
                         <button
                           onClick={handleRetrySelected}
@@ -386,6 +448,7 @@ export function ImportLogsPage() {
                               />
                             </th>
                             <th className="px-4 py-2 text-left text-xs font-semibold text-slate-600 w-20">#</th>
+                            <th className="px-4 py-2 text-left text-xs font-semibold text-slate-600 w-24">失败类型</th>
                             <th className="px-4 py-2 text-left text-xs font-semibold text-slate-600">原始数据</th>
                             <th className="px-4 py-2 text-left text-xs font-semibold text-slate-600">失败原因</th>
                             <th className="px-4 py-2 text-center text-xs font-semibold text-slate-600 w-24">操作</th>
@@ -403,6 +466,14 @@ export function ImportLogsPage() {
                                 />
                               </td>
                               <td className="px-4 py-3 text-slate-500">{record.row_index}</td>
+                              <td className="px-4 py-3">
+                                <span className={`inline-block px-2 py-0.5 rounded text-xs font-medium ${
+                                  record.failure_type === 'cleaning' ? 'bg-amber-100 text-amber-800' :
+                                  record.failure_type === 'import' ? 'bg-red-100 text-red-800' : 'bg-slate-100 text-slate-600'
+                                }`}>
+                                  {record.failure_type === 'cleaning' ? '数据清洗' : record.failure_type === 'import' ? '导入失败' : '其他'}
+                                </span>
+                              </td>
                               <td className="px-4 py-3">
                                 {editingRecord === i ? (
                                   <textarea
@@ -464,7 +535,7 @@ export function ImportLogsPage() {
                     {failedTotal > 20 && (
                       <div className="flex items-center justify-center gap-2 mt-4">
                         <button
-                          onClick={() => loadFailedRecords(selectedLog.id, failedPage - 1)}
+                          onClick={() => loadFailedRecords(selectedLog.id, failedPage - 1, failureTypeFilter || undefined)}
                           disabled={failedPage === 1}
                           className="px-3 py-1 text-sm text-slate-600 bg-slate-100 rounded hover:bg-slate-200 disabled:opacity-40 disabled:cursor-not-allowed transition"
                         >
@@ -474,7 +545,7 @@ export function ImportLogsPage() {
                           {failedPage} / {Math.ceil(failedTotal / 20)}
                         </span>
                         <button
-                          onClick={() => loadFailedRecords(selectedLog.id, failedPage + 1)}
+                          onClick={() => loadFailedRecords(selectedLog.id, failedPage + 1, failureTypeFilter || undefined)}
                           disabled={failedPage >= Math.ceil(failedTotal / 20)}
                           className="px-3 py-1 text-sm text-slate-600 bg-slate-100 rounded hover:bg-slate-200 disabled:opacity-40 disabled:cursor-not-allowed transition"
                         >

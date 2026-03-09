@@ -20,6 +20,10 @@ class DataSourceResponse(BaseModel):
     error_message: Optional[str] = None
     created_at: datetime
     updated_at: datetime
+    # Auto modeling fields
+    data_type: Optional[str] = None  # structured | unstructured | image | unknown
+    file_type: Optional[str] = None
+    is_auto: bool = False
 
 
 # ─── 本体 ─────────────────────────────────
@@ -122,3 +126,37 @@ class QASessionCreate(BaseModel):
 class QAChatRequest(BaseModel):
     question: str
     history: list[dict[str, str]] = []
+
+
+# ─── 自动建模 ─────────────────────────
+class AutoModelingDataSourceCreate(BaseModel):
+    name: str
+    data_type: str  # structured | unstructured | image
+    file_type: str
+    config: dict[str, Any] = {}
+
+
+class AutoModelingDataSourceResponse(DataSourceResponse):
+    data_type: str
+    file_type: str
+    is_auto: bool = True
+
+
+class TableNameValidationRequest(BaseModel):
+    table_id: str
+    new_name: str
+
+
+class TableNameValidationResponse(BaseModel):
+    valid: bool
+    message: Optional[str] = None
+
+
+class BatchAnalysisRequest(BaseModel):
+    source_ids: list[str]
+
+
+class BatchAnalysisResponse(BaseModel):
+    batch_id: str
+    status: str
+    source_count: int

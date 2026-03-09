@@ -8,6 +8,7 @@ import { OntologyDetailPage } from '@/pages/OntologyDetail'
 import { ChatPage } from '@/pages/Chat'
 import { QAAppPage } from '@/pages/QAApp'
 import { ImportLogsPage } from '@/pages/ImportLogs'
+import { DeveloperPage } from '@/pages/Developer'
 
 export function App() {
   return (
@@ -21,6 +22,7 @@ export function App() {
         <Route path="/ontologies/:id/chat"       element={<ChatPage />} />
         <Route path="/qa"                        element={<QAAppPage />} />
         <Route path="/import-logs"               element={<ImportLogsPage />} />
+        <Route path="/developer"                 element={<DeveloperPage />} />
         <Route path="*"                          element={<Navigate to="/" />} />
       </Routes>
     </Layout>

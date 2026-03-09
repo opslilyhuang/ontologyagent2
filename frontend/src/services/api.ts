@@ -1,9 +1,9 @@
 import axios from 'axios'
-import type { DataSource, CreateDataSourcePayload, OrchestrationTask, Ontology, ChatMessage, GraphNode, GraphEdge, GeneratedAPI, AnalysisBatch, BatchInfo, QASession, SourceField, OntologySourceMapping, DataCleaningConfig, ImportLog, FailedRecordsPage } from '@/types'
+import type { DataSource, CreateDataSourcePayload, OrchestrationTask, Ontology, ChatMessage, GraphNode, GraphEdge, GeneratedAPI, AnalysisBatch, BatchInfo, QASession, SourceField, OntologySourceMapping, DataCleaningConfig, ImportLog, FailedRecordsPage, DataType, TableNameValidationRequest, TableNameValidationResponse, AutoModelingDataSourceCreate, AutoModelingDataSourceResponse } from '@/types'
 
-const BASE = '/api/v1'
-
-const client = axios.create({ baseURL: BASE, timeout: 60_000 })
+// 与 vite.config.ts base 一致，云服务器部署在 /ontologyagent 子路径下
+const API_BASE = (import.meta.env.BASE_URL || '/').replace(/\/$/, '') + '/api/v1'
+const client = axios.create({ baseURL: API_BASE, timeout: 300_000 })
 
 // ── 数据源 ─────────────────────────────────
 export const dataSources = {
@@ -115,9 +115,9 @@ export const importLogApi = {
     client.get<ImportLog>(`/import-logs/${logId}`)
       .then(r => r.data),
 
-  getFailedRecords: (logId: string, page = 1, pageSize = 20) =>
+  getFailedRecords: (logId: string, page = 1, pageSize = 20, failureType?: string) =>
     client.get<FailedRecordsPage>(`/import-logs/${logId}/failed-records`, {
-      params: { page, page_size: pageSize }
+      params: { page, page_size: pageSize, ...(failureType ? { failure_type: failureType } : {}) }
     }).then(r => r.data),
 
   retry: (logId: string, records: any[], cleaningConfig: DataCleaningConfig) =>
@@ -130,4 +130,37 @@ export const importLogApi = {
 }
 
 // ── 健康检查 ────────────────────────────────
-export const health = () => axios.get('/health').then(r => r.data)
+const BASE_PATH = (import.meta.env.BASE_URL || '/').replace(/\/$/, '')
+export const health = () => axios.get(BASE_PATH ? `${BASE_PATH}/health` : '/health').then(r => r.data)
+
+// ── 自动建模 API ─────────────────────────────
+export const autoModelingApi = {
+  // 文件上传和分类
+  uploadAndClassify: (files: File[]) => {
+    const form = new FormData()
+    files.forEach(f => form.append('files', f))
+    return client.post<AutoModelingDataSourceResponse[]>('/auto-modeling/upload', form).then(r => r.data)
+  },
+
+  // 获取数据源列表（可按类型筛选）
+  list: (dataType?: DataType) =>
+    client.get<AutoModelingDataSourceResponse[]>('/auto-modeling/data-sources', {
+      params: dataType ? { data_type: dataType } : {}
+    }).then(r => r.data),
+
+  // 重命名数据表（带校验）
+  renameTable: (sourceId: string, request: TableNameValidationRequest) =>
+    client.post<TableNameValidationResponse>(`/auto-modeling/data-sources/${sourceId}/rename`, request).then(r => r.data),
+
+  // 删除单个数据源
+  delete: (sourceId: string) =>
+    client.delete<{ ok: boolean }>(`/auto-modeling/data-sources/${sourceId}`).then(r => r.data),
+
+  // 批量删除数据源
+  batchDelete: (sourceIds: string[]) =>
+    client.post<{ ok: boolean; deleted_count: number }>('/auto-modeling/data-sources/batch-delete', { source_ids: sourceIds }).then(r => r.data),
+
+  // 开始本体分析
+  startAnalysis: (sourceIds: string[]) =>
+    client.post<{ batch_id: string; status: string }>('auto-modeling/analyze', { source_ids: sourceIds }).then(r => r.data),
+}

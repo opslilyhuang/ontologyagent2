@@ -212,6 +212,16 @@ npm run dev  # → http://localhost:3000 (自动 proxy 到 :8000)
 | POST | `/api/v1/ontologies/{id}/graph-query` | Cypher 查询 |
 | GET  | `/api/v1/ontologies/{id}/graph` | 图拓扑数据 |
 
+## 纯演示部署（无后端 / GitHub Pages）
+
+无需 Docker 或后端服务，即可将**纯前端 + 浏览器内 Mock** 版本部署到 GitHub Pages，供用户在线演示「数据接入 → 分析审核 → 导入 → 本体管理 → 开发者」全流程：
+
+1. **推送至新仓库**：`git remote add demo https://github.com/你的用户名/仓库名.git` → `git push -u demo main`
+2. **开启 Pages**：仓库 **Settings → Pages**，Source 选 **GitHub Actions**
+3. 每次推送到 `main` 会自动构建并发布，访问 `https://你的用户名.github.io/仓库名/` 即可
+
+详见 [docs/GitHub-Pages-纯演示部署说明.md](docs/GitHub-Pages-纯演示部署说明.md)。
+
 ## 后续扩展 (Roadmap)
 
 - [ ] **P1** Celery 异步任务队列（当前用 asyncio.create_task）

@@ -60,12 +60,13 @@ async def get_failed_records(
     log_id: str,
     page: int = 1,
     page_size: int = 20,
+    failure_type: str | None = None,
     db: AsyncSession = Depends(get_db)
 ):
-    """分页获取失败记录"""
+    """分页获取失败记录。failure_type 可选：cleaning（数据清洗过滤）、import（导入写入失败）"""
     try:
         page_data = await import_service.get_failed_records_page(
-            db, log_id, page, page_size
+            db, log_id, page, page_size, failure_type
         )
         return page_data
     except ValueError as e:
@@ -115,8 +116,18 @@ async def delete_import_log(log_id: str, db: AsyncSession = Depends(get_db)):
 
 
 # ── 辅助函数 ────────────────────────────────
+def _failure_summary(failed_records: list) -> Dict[str, int]:
+    """从失败记录中统计各类型数量。failure_type: cleaning | import，无则归为 unknown"""
+    summary: Dict[str, int] = {}
+    for r in failed_records or []:
+        t = r.get("failure_type") or "unknown"
+        summary[t] = summary.get(t, 0) + 1
+    return summary
+
+
 def _log_to_dict(log: ImportLog) -> Dict[str, Any]:
     """将 ImportLog 转换为字典"""
+    failed = log.failed_records or []
     return {
         "id": log.id,
         "ontology_id": log.ontology_id,
@@ -125,8 +136,9 @@ def _log_to_dict(log: ImportLog) -> Dict[str, Any]:
         "total_records": log.total_records,
         "success_count": log.success_count,
         "failure_count": log.failure_count,
+        "failure_summary": _failure_summary(failed),
         "cleaning_config": log.cleaning_config or {},
-        "failed_records": log.failed_records or [],
+        "failed_records": failed,
         "error_summary": log.error_summary or "",
         "created_at": log.created_at.isoformat() if log.created_at else None,
         "updated_at": log.updated_at.isoformat() if log.updated_at else None,

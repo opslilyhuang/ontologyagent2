@@ -1,4 +1,6 @@
 // ── 数据源 ─────────────────────────────
+export type DataType = 'structured' | 'unstructured' | 'image' | 'unknown'
+
 export interface DataSource {
   id: string
   name: string
@@ -8,6 +10,10 @@ export interface DataSource {
   error_message?: string | null
   created_at: string
   updated_at: string
+  // Auto modeling fields
+  data_type?: DataType
+  file_type?: string
+  is_auto?: boolean
 }
 
 export interface CreateDataSourcePayload {
@@ -164,6 +170,9 @@ export interface DataCleaningConfig {
 }
 
 // ── 导入日志 ──────────────────────
+/** 失败类型：数据清洗过滤 | 导入写入失败 */
+export type FailureType = 'cleaning' | 'import' | 'unknown'
+
 export interface ImportLog {
   id: string
   ontology_id: string
@@ -172,6 +181,8 @@ export interface ImportLog {
   total_records: number
   success_count: number
   failure_count: number
+  /** 按失败类型统计的数量，如 { cleaning: 5, import: 2 } */
+  failure_summary?: Record<string, number>
   cleaning_config: DataCleaningConfig
   failed_records: FailedRecord[]
   error_summary: string
@@ -184,6 +195,8 @@ export interface FailedRecord {
   row_index: number
   data: Record<string, any>
   error: string
+  /** 失败类型：cleaning 数据清洗过滤，import 导入写入失败 */
+  failure_type?: FailureType
 }
 
 export interface FailedRecordsPage {
@@ -191,4 +204,39 @@ export interface FailedRecordsPage {
   total: number
   page: number
   page_size: number
+}
+
+// ── Auto Modeling ─────────────────────
+export interface TableNameValidationRequest {
+  table_id: string
+  new_name: string
+}
+
+export interface TableNameValidationResponse {
+  valid: boolean
+  message?: string
+}
+
+export interface AutoModelingDataSourceCreate {
+  name: string
+  data_type: DataType
+  file_type: string
+  config?: Record<string, any>
+}
+
+export interface AutoModelingDataSourceResponse extends DataSource {
+  data_type: DataType
+  file_type: string
+  is_auto: boolean
+}
+
+export interface RelationValidationResult {
+  valid: boolean
+  errors?: string[]
+}
+
+export interface CleaningOperator {
+  name: string
+  description: string
+  params?: Record<string, any>
 }
